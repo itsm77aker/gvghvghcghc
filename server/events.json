@@ -1,0 +1,12 @@
+{
+  "events": [
+    {
+      "id": "training-pitch",
+      "title": "Training pitch · playback demo",
+      "sport": "Football",
+      "league": "Vortix test footage",
+      "media": "training-pitch.mp4",
+      "enabled": true
+    }
+  ]
+}
