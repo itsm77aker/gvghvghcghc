@@ -7,6 +7,40 @@ import re
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
+from zipfile import ZipFile
+
+
+SHARED_DELIVERY_PARENTS = set("""
+amazonaws.com cloudfront.net azure.com azureedge.net azurefd.net azurewebsites.net windows.net google.com
+googleapis.com googleusercontent.com gvt1.com gvt2.com firebaseio.com github.com githubusercontent.com github.io
+cloudflare.com cloudflare.net workers.dev pages.dev fastly.net fastlylb.net akamai.net akamaihd.net
+akamaized.net akamaiedge.net edgekey.net edgesuite.net b-cdn.net netlify.app vercel.app herokuapp.com
+appspot.com blogspot.com digitaloceanspaces.com cloudflarestorage.com example.com example.net example.org
+""".split())
+LOCAL_SUFFIXES = set("localhost local lan internal home arpa onion test invalid example".split())
+
+
+def check_delivery_zone(grouped, domains, catalog_host):
+    if "deliveryZone" not in grouped:
+        return
+    zone = grouped["deliveryZone"]
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if not isinstance(zone, str) or not re.fullmatch(label + r"\.[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", zone):
+        raise ValueError("A delivery zone must be a lowercase two-label DNS name.")
+    tld = zone.split(".")[1]
+    if tld in LOCAL_SUFFIXES or zone in SHARED_DELIVERY_PARENTS:
+        raise ValueError("Shared or reserved domains cannot be delivery zones.")
+    anchors = domains - set(grouped["embedHosts"]) - {catalog_host}
+    if not any(re.fullmatch(label + r"\." + re.escape(zone), host) for host in anchors):
+        raise ValueError("A delivery zone needs an independent permitted media host.")
+    # The Android build JDK ships ICANN and private suffix rules together, grouped by TLD.
+    properties = subprocess.run(["java", "-XshowSettings:properties", "-version"], check=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+    java_home = Path(re.search(r"^\s*java\.home = (.+)$", properties, re.M).group(1))
+    with ZipFile(java_home / "lib/security/public_suffix_list.dat") as psl:
+        rules = {line[1:].decode() for line in psl.read(tld).splitlines()} if tld in psl.namelist() else set()
+    if ("!" + zone) not in rules and (zone in rules or ("*." + tld) in rules):
+        raise ValueError("A delivery zone must be registrable under the public suffix list.")
 
 
 def check(root, *, server1=False):
@@ -85,12 +119,13 @@ def check(root, *, server1=False):
     if server1:
         grouped = cfg["groupedCatalog"]
         fields = set("groups groupName entries id fallbackId title league startsAt endsAt alwaysLive alternates embed label fallbackLabel locale".split())
-        if set(grouped) != fields | {"embedHosts"} or not all(
+        if set(grouped) - {"deliveryZone"} != fields | {"embedHosts"} or not all(
                 isinstance(grouped[k], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", grouped[k]) for k in fields):
             raise ValueError("Invalid grouped catalog fields.")
         hosts = grouped["embedHosts"]
         if not isinstance(hosts, list) or not hosts or not set(hosts) <= domains:
             raise ValueError("Player host outside the signed source permissions.")
+        check_delivery_zone(grouped, domains, urlsplit(cfg["catalogUrl"]).hostname)
         base = urlsplit(cfg["playbackBaseUrl"])
         if base.scheme != "https" or base.username is not None or base.password is not None or base.hostname not in domains or base.port not in (None, 443) or base.query or base.fragment:
             raise ValueError("Invalid playback base URL.")
