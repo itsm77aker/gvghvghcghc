@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "vortix.sports.server1",
+  "version": 5,
+  "name": "Server 1",
+  "domains": ["api.ppv.st", "raw.githubusercontent.com"],
+  "catalogUrl": "https://api.ppv.st/api/streams",
+  "playbackBaseUrl": "https://raw.githubusercontent.com/itsm77aker/gvghvghcghc/main/sports/v1/server1-playback/",
+  "playbackMode": "native",
+  "sessionMode": "isolated",
+  "groupedCatalog": {
+    "groups": "streams",
+    "groupName": "category",
+    "entries": "streams",
+    "id": "id",
+    "fallbackId": "uri_name",
+    "title": "name",
+    "league": "category_name",
+    "startsAt": "starts_at",
+    "endsAt": "ends_at",
+    "alwaysLive": "always_live"
+  }
+}
