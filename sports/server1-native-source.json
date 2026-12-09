@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "vortix.sports.server1",
-  "version": 5,
+  "version": 6,
   "name": "Server 1",
   "domains": ["api.ppv.st", "raw.githubusercontent.com"],
   "catalogUrl": "https://api.ppv.st/api/streams",
@@ -18,6 +18,14 @@
     "league": "category_name",
     "startsAt": "starts_at",
     "endsAt": "ends_at",
-    "alwaysLive": "always_live"
+    "alwaysLive": "always_live",
+    "broadcasts": {
+      "url": "stream_url",
+      "type": "stream_type",
+      "alternates": "substreams",
+      "label": "source_tag",
+      "fallbackLabel": "tag",
+      "locale": "locale"
+    }
   }
 }
