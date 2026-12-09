@@ -43,11 +43,12 @@ def check_delivery_zone(grouped, domains, catalog_host):
         raise ValueError("A delivery zone must be registrable under the public suffix list.")
 
 
-def check(root, *, server1=False):
+def check(root, *, server1=False, native=False):
     repo = root / "sports"
     release = repo / "v1"
-    source = repo / ("server1-source.json" if server1 else "package-source.json")
-    envelope = json.loads((release / ("server1.json" if server1 else "package.json")).read_bytes())
+    stem = "server1-native" if native else "server1" if server1 else "package"
+    source = repo / (stem + "-source.json")
+    envelope = json.loads((release / (stem + ".json")).read_bytes())
     payload = base64.b64decode(envelope["payload"], validate=True)
     signature = base64.b64decode(envelope["signature"], validate=True)
     if payload != source.read_bytes():
@@ -58,7 +59,7 @@ def check(root, *, server1=False):
         subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(repo / "public.pem"),
                         "-signature", str(sig)], input=payload, check=True)
     cfg = json.loads(payload)
-    expected_id = "vortix.sports.server1" if server1 else "vortix.sports"
+    expected_id = "vortix.sports.server1" if native or server1 else "vortix.sports"
     if cfg["id"] != expected_id or cfg["schema"] != 1 or type(cfg["version"]) is not int or cfg["version"] < 1 or cfg["sessionMode"] != "isolated":
         raise ValueError("Unsupported source identity or protocol.")
     domains = set(cfg["domains"])
@@ -103,7 +104,7 @@ def check(root, *, server1=False):
             return
         item = json.loads(p.read_bytes())
         kind = item[field("playback", "type")]
-        if kind in ("hls", "dash", "mp4"):
+        if kind in (("hls", "dash") if native else ("hls", "dash", "mp4")):
             hosted(item[field("playback", "url")])
         elif kind == "choice" and allow_choice and 1 <= len(item[field("choice", "options")]) <= 12:
             for option in item[field("choice", "options")]:
@@ -113,9 +114,42 @@ def check(root, *, server1=False):
         else:
             raise ValueError("Unsupported or nested source choice.")
 
-    if not cfg["playbackBaseUrl"].endswith("/"):
+    base = urlsplit(cfg["playbackBaseUrl"])
+    if (base.scheme != "https" or base.username is not None or base.password is not None or
+        base.hostname not in domains or base.port not in (None, 443) or base.query or base.fragment or
+        not base.path.endswith("/")):
         raise ValueError("playbackBaseUrl must end with a slash.")
     p = hosted(cfg["catalogUrl"])
+    if native:
+        required = {"schema", "id", "version", "name", "domains", "catalogUrl", "playbackBaseUrl", "sessionMode", "playbackMode"}
+        if cfg.get("playbackMode") != "native" or set(cfg) - {"groupedCatalog", "fields", "updateUrl"} != required:
+            raise ValueError("Invalid native player configuration.")
+        if "updateUrl" in cfg:
+            if not isinstance(cfg["updateUrl"], str) or "?" in cfg["updateUrl"]:
+                raise ValueError("Registry updates require a public URL without query parameters.")
+            hosted(cfg["updateUrl"])
+        if base.hostname == "raw.githubusercontent.com":
+            tail = base.path.removeprefix(prefix).rstrip("/")
+            if not base.path.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", tail):
+                raise ValueError("Invalid GitHub playback directory.")
+            for item in sorted((release / tail).glob("*.json")):
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", item.stem):
+                    raise ValueError("Invalid event ID.")
+                descriptor(cfg["playbackBaseUrl"] + item.name)
+        if "groupedCatalog" in cfg:
+            grouped = cfg["groupedCatalog"]
+            keys = "groups groupName entries id fallbackId title league startsAt endsAt alwaysLive".split()
+            if set(grouped) - {"broadcasts"} != set(keys) or not all(isinstance(grouped[k], str) and
+                    re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", grouped[k]) for k in keys):
+                raise ValueError("Invalid native catalog fields.")
+            if "broadcasts" in grouped:
+                b = grouped["broadcasts"]
+                if (not isinstance(b, dict) or set(b) - {"type"} != {"url", "alternates", "label", "fallbackLabel", "locale"}
+                    or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", v) for v in b.values())
+                    or len(set(b.values())) != len(b) or b["url"].lower() in {"iframe", "embed"}):
+                    raise ValueError("Invalid native broadcast fields.")
+            print("Verified Server 1 native package and available playback descriptors.")
+            return
     if server1:
         grouped = cfg["groupedCatalog"]
         fields = set("groups groupName entries id fallbackId title league startsAt endsAt alwaysLive alternates embed label fallbackLabel locale".split())
@@ -126,9 +160,6 @@ def check(root, *, server1=False):
         if not isinstance(hosts, list) or not hosts or not set(hosts) <= domains:
             raise ValueError("Player host outside the signed source permissions.")
         check_delivery_zone(grouped, domains, urlsplit(cfg["catalogUrl"]).hostname)
-        base = urlsplit(cfg["playbackBaseUrl"])
-        if base.scheme != "https" or base.username is not None or base.password is not None or base.hostname not in domains or base.port not in (None, 443) or base.query or base.fragment:
-            raise ValueError("Invalid playback base URL.")
         print("Verified Server 1 signed catalog configuration and player hosts.")
         return
     if p:
@@ -151,3 +182,4 @@ if __name__ == "__main__":
     root = parser.parse_args().root
     check(root)
     check(root, server1=True)
+    check(root, native=True)
