@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "vortix.sports",
+  "version": 1,
+  "name": "Vortix Sports",
+  "domains": [
+    "raw.githubusercontent.com"
+  ],
+  "catalogUrl": "https://raw.githubusercontent.com/itsm77aker/gvghvghcghc/main/sports/v1/catalog.json",
+  "playbackBaseUrl": "https://raw.githubusercontent.com/itsm77aker/gvghvghcghc/main/sports/v1/playback/",
+  "sessionMode": "isolated"
+}
