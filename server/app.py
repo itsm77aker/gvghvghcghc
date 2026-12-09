@@ -9,11 +9,39 @@ import stat
 import time
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 EVENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 MEDIA = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\.mp4")
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 HERE = Path(__file__).resolve().parent
+
+
+def native_broadcasts(rows):
+    if not isinstance(rows, list) or len(rows) > 12:
+        raise ValueError("invalid broadcasts")
+    broadcasts = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"id", "label", "type", "url"}:
+            raise ValueError("invalid broadcast fields")
+        ident, label, kind, url = row["id"], row["label"], row["type"], row["url"]
+        if (not isinstance(ident, str) or not EVENT_ID.fullmatch(ident) or ident in broadcasts or
+            not isinstance(label, str) or not 1 <= len(label.strip()) <= 96 or not label.isprintable() or
+            kind not in ("hls", "dash") or not isinstance(url, str) or len(url) > 8192 or
+            not url.isascii() or not url.isprintable() or " " in url or "\\" in url or "#" in url):
+            raise ValueError("invalid broadcast")
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        labels = host.split(".")
+        path = unquote(parsed.path).lower()
+        if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None or
+            parsed.port not in (None, 443) or len(host) > 253 or len(labels) < 2 or
+            not all(HOST_LABEL.fullmatch(part) for part in labels) or not labels[-1][0].isalpha() or
+            labels[-1] in ("localhost", "local", "lan", "internal", "home", "arpa", "onion", "test", "invalid") or
+            path.endswith((".html", ".htm", ".xhtml")) or {"embed", "iframe"}.intersection(path.split("/"))):
+            raise ValueError("expected a public HTTPS media URL")
+        broadcasts[ident] = (label.strip(), {"type": kind, "url": url})
+    return broadcasts
 
 
 def read_events(path):
@@ -26,9 +54,17 @@ def read_events(path):
         raise ValueError("invalid schedule")
     result = {}
     for row in rows:
-        event_id, media = row["id"], row["media"]
-        if not EVENT_ID.fullmatch(event_id) or event_id in result or not MEDIA.fullmatch(media):
-            raise ValueError("invalid event or media ID")
+        if not isinstance(row, dict) or ("media" in row) == ("broadcasts" in row):
+            raise ValueError("expected a local media file or a list of native broadcasts")
+        event_id = row["id"]
+        if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id) or event_id in result:
+            raise ValueError("invalid event ID")
+        if "media" in row:
+            media = row["media"]
+            if not isinstance(media, str) or not MEDIA.fullmatch(media):
+                raise ValueError("invalid local media file")
+        else:
+            media = native_broadcasts(row["broadcasts"])
         public = {"id": event_id}
         for key, limit in (("title", 256), ("sport", 96), ("league", 128)):
             value = row.get(key, "")
@@ -112,7 +148,7 @@ def create_app(origin, schedule, media_dir, key, ttl=3600, clock=time.time, nonc
         if method not in ("GET", "HEAD"):
             return result(405, {"error": "method not allowed"}, [("Allow", "GET, HEAD")])
 
-        descriptor = re.fullmatch(r"/v1/playback/([A-Za-z0-9][A-Za-z0-9._-]{0,95})\.json", path)
+        descriptor = re.fullmatch(fr"/v1/playback/({EVENT_ID.pattern})(?:/({EVENT_ID.pattern}))?\.json", path)
         if path == "/v1/catalog.json" or descriptor:
             try:
                 events = read_events(schedule)  # An atomic schedule/asset replacement takes effect on the next request.
@@ -124,6 +160,20 @@ def create_app(origin, schedule, media_dir, key, ttl=3600, clock=time.time, nonc
             if event is None or not event[2]:
                 return result(404, {"error": "unknown event"})
             asset = event[1]
+            if isinstance(asset, dict):
+                if descriptor[2] is not None:
+                    broadcast = asset.get(descriptor[2])
+                    return result(200, broadcast[1]) if broadcast else result(404, {"error": "unknown broadcast"})
+                if not asset:
+                    return result(404, {"error": "no native broadcast available"})
+                if len(asset) == 1:
+                    return result(200, next(iter(asset.values()))[1])
+                return result(200, {"type": "choice", "title": event[0]["title"].strip()[:128], "options": [
+                    {"label": label, "url": f"{origin}/v1/playback/{descriptor[1]}/{ident}.json"}
+                    for ident, (label, _) in asset.items()
+                ]})
+            if descriptor[2] is not None:
+                return result(404, {"error": "unknown broadcast"})
             exp, token = str(int(clock()) + ttl), nonce(16)
             query = urlencode({"exp": exp, "nonce": token, "sig": signature(asset, exp, token)})
             return result(200, {"type": "mp4", "url": f"{origin}/v1/media/{asset}?{query}"})
