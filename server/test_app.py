@@ -25,10 +25,11 @@ class SportsBackendTest(unittest.TestCase):
         (self.root / "backup.mp4").write_bytes(b"second-field")
 
     def publish(self, title, asset, enabled=True):
+        self.publish_event({"id": "match", "title": title, "sport": "Football", "media": asset, "enabled": enabled})
+
+    def publish_event(self, event):
         next_file = self.root / "next.json"
-        next_file.write_text(json.dumps({"events": [{
-            "id": "match", "title": title, "sport": "Football", "media": asset, "enabled": enabled
-        }]}))
+        next_file.write_text(json.dumps({"events": [event]}))
         next_file.replace(self.schedule)
 
     def request(self, path, method="GET", **env):
@@ -77,6 +78,57 @@ class SportsBackendTest(unittest.TestCase):
         self.now += 60
         self.assertEqual(self.request(uri)[0], 403)
         self.assertEqual(self.request(self.resolve())[0], 200)
+
+    def test_native_broadcasts_repair_without_restart_or_changing_option_ids(self):
+        def feed(ident, label, kind, manifest):
+            return {"id": ident, "label": label, "type": kind, "url": "https://sports-cdn.example.org/" + manifest}
+        a = feed("home", "Home commentary", "hls", "first.m3u8")
+        b = feed("away", "Away commentary", "dash", "away.mpd")
+        event = {"id": "match", "sport": "Football", "title": "Final", "broadcasts": [a]}
+        self.publish_event(event)
+        resolve = "/v1/playback/match.json"
+        self.assertEqual(json.loads(self.request(resolve)[2]), {"type": "hls", "url": a["url"]})
+        self.assertNotIn("broadcasts", json.loads(self.request("/v1/catalog.json")[2])["events"][0])
+        event["broadcasts"].append(b)
+        self.publish_event(event)
+        descriptor = json.loads(self.request(resolve)[2])
+        self.assertEqual(descriptor["type"], "choice")
+        self.assertEqual(descriptor["title"], "Final")
+        options = descriptor["options"]
+        self.assertEqual([o["label"] for o in options], ["Home commentary", "Away commentary"])
+        away = "https://sports.example.org/v1/playback/match/away.json"
+        self.assertEqual(options[1]["url"], away)
+        self.assertEqual(json.loads(self.request(away)[2]), {"type": "dash", "url": b["url"]})
+        event["broadcasts"] = [feed("away", "Away", "hls", "new.m3u8"), a]
+        self.publish_event(event)
+        self.assertEqual(json.loads(self.request(away)[2]), {"type": "hls", "url": "https://sports-cdn.example.org/new.m3u8"})
+        self.assertEqual(self.request(away, "HEAD")[2], b"")
+        self.assertEqual(json.loads(self.request(resolve)[2])["options"][0]["url"], away)
+        self.assertEqual(self.request(away + "?url=https://other.example.org/file.mpd")[2], self.request(away)[2])
+        event["broadcasts"] = []
+        self.publish_event(event)
+        self.assertEqual(self.request(resolve)[0], 404)
+        self.assertEqual(self.request(away)[0], 404)
+        self.assertEqual(self.request("/v1/catalog.json")[0], 200)
+        self.publish("Demo", "main.mp4")
+        self.assertEqual(self.request(away)[0], 404)
+        self.resolve()
+
+    def test_native_broadcasts_reject_nonmedia_and_invalid_configuration(self):
+        feed = {"id": "main", "label": "Main", "type": "hls", "url": "https://feeds.example.org/hls"}
+        for url in ("http://feeds.example.org/one", "https://127.0.0.1/x", "https://[::1]/x", "https://example.local/x",
+                    "https://@feeds.example.org/x", "https://feeds.example.org:81/x", "https://feeds.example.org/x#fragment",
+                    "https://feeds.example.org/%65mbed/event", "https://feeds.example.org/watch.HTML",
+                    "https://feeds.example.org/one\nline"):
+            with self.subTest(url=url):
+                self.publish_event({"id": "match", "title": "Invalid", "broadcasts": [dict(feed, url=url)]})
+                self.assertEqual(self.request("/v1/catalog.json")[0], 503)
+        for values in ([feed] * 13, [feed, feed], [dict(feed, type="iframe")], [dict(feed, id="../not-id")],
+                       [dict(feed, headers={})], [dict(feed, label="")], {}):
+            self.publish_event({"id": "match", "title": "Invalid", "broadcasts": values})
+            self.assertEqual(self.request("/v1/playback/match.json")[0], 503)
+        self.publish_event({"id": "match", "title": "Mixed", "media": "main.mp4", "broadcasts": [feed]})
+        self.assertEqual(self.request("/v1/catalog.json")[0], 503)
 
     def test_media3_range_and_head(self):
         uri = self.resolve()
