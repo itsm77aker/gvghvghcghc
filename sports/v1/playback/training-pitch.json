@@ -1,0 +1,10 @@
+{
+  "type": "choice",
+  "title": "Choose a broadcast",
+  "options": [
+    {
+      "label": "Training pitch · main feed",
+      "url": "https://raw.githubusercontent.com/itsm77aker/gvghvghcghc/main/sports/v1/playback/training-pitch-main.json"
+    }
+  ]
+}
