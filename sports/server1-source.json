@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "id": "vortix.sports.server1",
-  "version": 1,
+  "version": 2,
   "name": "Server 1",
-  "domains": ["api.ppv.st", "taifood-blog.asia"],
+  "domains": ["api.ppv.st", "taifood-blog.asia", "netanyahu.indianservers.st"],
   "catalogUrl": "https://api.ppv.st/api/streams",
   "playbackBaseUrl": "https://api.ppv.st/api/",
   "sessionMode": "isolated",
