@@ -9,21 +9,23 @@ import tempfile
 from urllib.parse import urlsplit
 
 
-def check(root):
+def check(root, *, server1=False):
     repo = root / "sports"
     release = repo / "v1"
-    envelope = json.loads((release / "package.json").read_bytes())
+    source = repo / ("server1-source.json" if server1 else "package-source.json")
+    envelope = json.loads((release / ("server1.json" if server1 else "package.json")).read_bytes())
     payload = base64.b64decode(envelope["payload"], validate=True)
     signature = base64.b64decode(envelope["signature"], validate=True)
-    if payload != (repo / "package-source.json").read_bytes():
-        raise ValueError("Re-sign the package after changing package-source.json.")
+    if payload != source.read_bytes():
+        raise ValueError(f"Re-sign the package after changing {source.name}.")
     with tempfile.TemporaryDirectory() as temp:
         sig = Path(temp) / "signature.bin"
         sig.write_bytes(signature)
         subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(repo / "public.pem"),
                         "-signature", str(sig)], input=payload, check=True)
     cfg = json.loads(payload)
-    if cfg["id"] != "vortix.sports" or cfg["schema"] != 1 or cfg["sessionMode"] != "isolated":
+    expected_id = "vortix.sports.server1" if server1 else "vortix.sports"
+    if cfg["id"] != expected_id or cfg["schema"] != 1 or type(cfg["version"]) is not int or cfg["version"] < 1 or cfg["sessionMode"] != "isolated":
         raise ValueError("Unsupported source identity or protocol.")
     domains = set(cfg["domains"])
     prefix = "/itsm77aker/gvghvghcghc/main/sports/v1/"
@@ -80,6 +82,20 @@ def check(root):
     if not cfg["playbackBaseUrl"].endswith("/"):
         raise ValueError("playbackBaseUrl must end with a slash.")
     p = hosted(cfg["catalogUrl"])
+    if server1:
+        grouped = cfg["groupedCatalog"]
+        fields = set("groups groupName entries id fallbackId title league startsAt endsAt alwaysLive alternates embed label fallbackLabel locale".split())
+        if set(grouped) != fields | {"embedHosts"} or not all(
+                isinstance(grouped[k], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", grouped[k]) for k in fields):
+            raise ValueError("Invalid grouped catalog fields.")
+        hosts = grouped["embedHosts"]
+        if not isinstance(hosts, list) or not hosts or not set(hosts) <= domains:
+            raise ValueError("Player host outside the signed source permissions.")
+        base = urlsplit(cfg["playbackBaseUrl"])
+        if base.scheme != "https" or base.username is not None or base.password is not None or base.hostname not in domains or base.port not in (None, 443) or base.query or base.fragment:
+            raise ValueError("Invalid playback base URL.")
+        print("Verified Server 1 signed catalog configuration and player hosts.")
+        return
     if p:
         events = json.loads(p.read_bytes())[field("catalog", "events")]
         ids = set()
@@ -97,4 +113,6 @@ def check(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="?", default=Path(__file__).resolve().parents[1])
-    check(parser.parse_args().root)
+    root = parser.parse_args().root
+    check(root)
+    check(root, server1=True)

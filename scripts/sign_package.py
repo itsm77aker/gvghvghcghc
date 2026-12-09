@@ -19,7 +19,7 @@ def main():
         parser.error("Keep the private key outside the publication directory.")
     payload = args.payload.read_bytes()
     config = json.loads(payload)
-    if config.get("schema") != 1 or config.get("id") != "vortix.sports" or type(config.get("version")) != int or config["version"] < 1:
+    if config.get("schema") != 1 or config.get("id") not in {"vortix.sports", "vortix.sports.server1"} or type(config.get("version")) != int or config["version"] < 1:
         parser.error("Expected a v1 Vortix Sports payload with a positive integer version.")
     sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(private_key)], input=payload,
                          stdout=subprocess.PIPE, check=True).stdout
